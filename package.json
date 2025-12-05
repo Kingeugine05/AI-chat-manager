@@ -4,8 +4,21 @@
   "description": "A simple application to manage and view AI chat archives.",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --check server.js && node --check app.js",
+    "lint": "echo 'No linter configured'",
+    "build": "echo 'Static files - no build required'"
   },
+  "keywords": [
+    "ai",
+    "chat",
+    "archive",
+    "chatgpt",
+    "claude",
+    "ollama"
+  ],
+  "author": "",
+  "license": "ISC",
   "dependencies": {
     "busboy": "^1.6.0",
     "cheerio": "^1.0.0-rc.12"

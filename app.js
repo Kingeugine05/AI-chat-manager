@@ -315,18 +315,6 @@ async function handleServerUpload(file) {
     }
 }
 
-// Read entire file content (for smaller, non-HTML files)
-function readFile(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = e => resolve(e.target.result);
-        reader.onerror = reject;
-        
-        const slice = file.slice(start, end);
-        reader.readAsArrayBuffer(slice);
-    });
-}
-
 // Read entire file content (for smaller files)
 function readFile(file) {
     return new Promise((resolve, reject) => {
@@ -1333,11 +1321,15 @@ async function sendMessage() {
 
     if (currentProvider === 'ollama') {
         await streamOllamaResponse(chat, assistantMessage, messageElement, cursorSpan);
+    } else if (currentProvider === 'huggingface') {
+        await streamHuggingFaceResponse(chat, assistantMessage, messageElement, cursorSpan);
+    } else if (currentProvider === 'openrouter') {
+        await streamOpenRouterResponse(chat, assistantMessage, messageElement, cursorSpan);
     } else {
-        // Placeholder for other providers
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        assistantMessage.content = `(Simulated response for ${currentProvider})`;
+        // Fallback for unknown providers
+        assistantMessage.content = `Error: Unknown provider "${currentProvider}"`;
         messageElement.textContent = assistantMessage.content;
+        cursorSpan.remove();
         saveDataToStorage();
     }
 }
@@ -1390,6 +1382,180 @@ async function streamOllamaResponse(chat, assistantMessage, messageElement, curs
         assistantMessage.content = `Error: Could not connect to Ollama. ${error.message}`;
         messageElement.textContent = assistantMessage.content;
         showNotification('Error connecting to Ollama. Is it running?', 'error');
+    } finally {
+        cursorSpan.remove();
+        saveDataToStorage();
+    }
+}
+
+async function streamHuggingFaceResponse(chat, assistantMessage, messageElement, cursorSpan) {
+    const apiKey = apiSettings.huggingface.apiKey;
+
+    if (!apiKey) {
+        assistantMessage.content = 'Error: HuggingFace API key not configured. Please set your API key in Settings.';
+        messageElement.textContent = assistantMessage.content;
+        cursorSpan.remove();
+        showNotification('HuggingFace API key not configured', 'error');
+        saveDataToStorage();
+        return;
+    }
+
+    try {
+        // Build conversation context for HuggingFace
+        const messages = chat.messages.slice(0, -1);
+        const conversationContext = messages.map(m =>
+            `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`
+        ).join('\n');
+
+        const lastUserMessage = messages[messages.length - 1]?.content || '';
+        const prompt = conversationContext
+            ? `${conversationContext}\nUser: ${lastUserMessage}\nAssistant:`
+            : `User: ${lastUserMessage}\nAssistant:`;
+
+        const response = await fetch(`https://api-inference.huggingface.co/models/${currentModel}`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                inputs: prompt,
+                parameters: {
+                    max_new_tokens: 1024,
+                    temperature: 0.7,
+                    top_p: 0.95,
+                    do_sample: true,
+                    return_full_text: false
+                },
+                options: {
+                    wait_for_model: true
+                }
+            })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
+        }
+
+        const data = await response.json();
+        let generatedText = '';
+
+        if (Array.isArray(data) && data[0]?.generated_text) {
+            generatedText = data[0].generated_text;
+        } else if (data.generated_text) {
+            generatedText = data.generated_text;
+        } else if (typeof data === 'string') {
+            generatedText = data;
+        } else {
+            throw new Error('Unexpected response format from HuggingFace API');
+        }
+
+        // Clean up the response (remove any trailing User: prompts)
+        generatedText = generatedText.split('User:')[0].trim();
+
+        assistantMessage.content = generatedText;
+        const tempDiv = document.createElement('div');
+        tempDiv.textContent = generatedText;
+        messageElement.innerHTML = tempDiv.innerHTML;
+
+    } catch (error) {
+        console.error('HuggingFace API error:', error);
+        assistantMessage.content = `Error: ${error.message}`;
+        messageElement.textContent = assistantMessage.content;
+        showNotification(`HuggingFace API error: ${error.message}`, 'error');
+    } finally {
+        cursorSpan.remove();
+        saveDataToStorage();
+    }
+}
+
+async function streamOpenRouterResponse(chat, assistantMessage, messageElement, cursorSpan) {
+    const apiKey = apiSettings.openrouter.apiKey;
+
+    if (!apiKey) {
+        assistantMessage.content = 'Error: OpenRouter API key not configured. Please set your API key in Settings.';
+        messageElement.textContent = assistantMessage.content;
+        cursorSpan.remove();
+        showNotification('OpenRouter API key not configured', 'error');
+        saveDataToStorage();
+        return;
+    }
+
+    try {
+        // Build messages array for OpenRouter (OpenAI-compatible format)
+        const messages = chat.messages.slice(0, -1).map(m => ({
+            role: m.role,
+            content: m.content
+        }));
+
+        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': window.location.origin,
+                'X-Title': 'AI Chat Archive Manager'
+            },
+            body: JSON.stringify({
+                model: currentModel,
+                messages: messages,
+                stream: true
+            })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`);
+        }
+
+        if (!response.body) {
+            throw new Error('Response body is null');
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let fullResponse = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            const chunk = decoder.decode(value, { stream: true });
+            const lines = chunk.split('\n').filter(line => line.trim() !== '');
+
+            for (const line of lines) {
+                if (line.startsWith('data: ')) {
+                    const data = line.slice(6);
+                    if (data === '[DONE]') continue;
+
+                    try {
+                        const parsed = JSON.parse(data);
+                        const content = parsed.choices?.[0]?.delta?.content;
+                        if (content) {
+                            fullResponse += content;
+                            assistantMessage.content = fullResponse;
+                            const tempDiv = document.createElement('div');
+                            tempDiv.textContent = fullResponse;
+                            messageElement.innerHTML = tempDiv.innerHTML;
+                            messageElement.appendChild(cursorSpan);
+                        }
+                    } catch (parseError) {
+                        // Skip malformed JSON chunks
+                    }
+                }
+            }
+        }
+
+        if (!fullResponse) {
+            throw new Error('No response received from OpenRouter');
+        }
+
+    } catch (error) {
+        console.error('OpenRouter API error:', error);
+        assistantMessage.content = `Error: ${error.message}`;
+        messageElement.textContent = assistantMessage.content;
+        showNotification(`OpenRouter API error: ${error.message}`, 'error');
     } finally {
         cursorSpan.remove();
         saveDataToStorage();

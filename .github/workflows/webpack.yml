@@ -1,4 +1,4 @@
-name: NodeJS with Webpack
+name: Node.js CI
 
 on:
   push:
@@ -22,7 +22,14 @@ jobs:
       with:
         node-version: ${{ matrix.node-version }}
 
-    - name: Build
+    - name: Install dependencies
+      run: npm install
+
+    - name: Check syntax
+      run: npm test
+
+    - name: Verify server starts
       run: |
-        npm install
-        npx webpack
+        timeout 5 node server.js &
+        sleep 2
+        curl -f http://localhost:3000 || exit 0

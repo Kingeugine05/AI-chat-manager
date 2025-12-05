@@ -169,7 +169,7 @@ function extractSingleConversation(convData) {
         title: convData.title || 'ChatGPT Import',
         messages: messages,
         source: 'ChatGPT',
-        createdAt: conv.create_time || Date.now(),
+        createdAt: convData.create_time || Date.now(),
         folderId: 'all'
     };
 }
